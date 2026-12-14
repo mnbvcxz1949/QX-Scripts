@@ -1,19 +1,32 @@
 
 /**
- * AliceSW 搜索列表广告清理
+ * AliceSW 搜索列表去广告
  * Quantumult X
- * 类型：script-response-body
+ * script-response-body
  */
 
-const body = $response.body;
+(function () {
+  const body = $response.body;
 
-if (!body || !$request.url.includes("/search")) {
-  $done({});
-} else {
-  const tokens = /<!--[\s\S]*?-->|<\/?[^>]+>|[^<]+/g;
+  if (!body || !/\/search(?:\?|$)/.test($request.url)) {
+    $done({});
+    return;
+  }
+
+  const voidTags = new Set([
+    "img", "br", "hr", "input", "meta",
+    "link", "source", "area", "base",
+    "embed", "param", "wbr"
+  ]);
+
+  const blockTags = new Set([
+    "div", "li", "article", "section"
+  ]);
+
   const stack = [];
   const candidates = [];
 
+  const tokens = /<!--[\s\S]*?-->|<\/?[^>]+>|[^<]+/g;
   let match;
 
   while ((match = tokens.exec(body)) !== null) {
@@ -22,10 +35,10 @@ if (!body || !$request.url.includes("/search")) {
     if (token.startsWith("<!--")) continue;
 
     if (token.startsWith("</")) {
-      const tag = token.match(/^<\/\s*([\w:-]+)/);
-      if (!tag) continue;
+      const m = token.match(/^<\/\s*([\w:-]+)/);
+      if (!m) continue;
 
-      const name = tag[1].toLowerCase();
+      const name = m[1].toLowerCase();
 
       for (let i = stack.length - 1; i >= 0; i--) {
         const node = stack[i];
@@ -33,10 +46,16 @@ if (!body || !$request.url.includes("/search")) {
         if (node.tag === name) {
           node.end = tokens.lastIndex;
 
+          const adCount = (node.text.match(/广告/g) || []).length;
+          const size = node.end - node.start;
+
           if (
-            node.text.includes("广告") &&
+            blockTags.has(node.tag) &&
+            adCount >= 1 &&
+            adCount <= 2 &&
             node.external &&
-            node.end - node.start < 20000
+            size >= 100 &&
+            size <= 5000
           ) {
             candidates.push(node);
           }
@@ -45,11 +64,12 @@ if (!body || !$request.url.includes("/search")) {
           break;
         }
       }
-    } else if (token.startsWith("<")) {
-      const tag = token.match(/^<\s*([\w:-]+)/);
-      if (!tag) continue;
 
-      const name = tag[1].toLowerCase();
+    } else if (token.startsWith("<")) {
+      const m = token.match(/^<\s*([\w:-]+)/);
+      if (!m) continue;
+
+      const name = m[1].toLowerCase();
 
       const node = {
         tag: name,
@@ -59,25 +79,27 @@ if (!body || !$request.url.includes("/search")) {
         external: false
       };
 
-      const href = token.match(/\bhref\s*=\s*["']([^"']+)/i);
+      const href = token.match(
+        /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i
+      );
+
+      const link = href && (href[1] || href[2] || href[3]);
 
       if (
-        href &&
-        /^https?:\/\//i.test(href[1]) &&
-        !/^https?:\/\/([^/]+\.)?alicesw\.com(?:[/:?#]|$)/i.test(href[1])
+        link &&
+        /^https?:\/\//i.test(link) &&
+        !/^https?:\/\/([^/]+\.)?alicesw\.com(?:[/:?#]|$)/i.test(link)
       ) {
+        for (const parent of stack) {
+          parent.external = true;
+        }
         node.external = true;
       }
 
-      if (stack.length) {
-        const parent = stack[stack.length - 1];
-        if (node.external) parent.external = true;
-      }
-
-      if (!/\/\s*>$/.test(token) &&
-          !["img", "br", "hr", "input", "meta", "link"].includes(name)) {
+      if (!token.endsWith("/>") && !voidTags.has(name)) {
         stack.push(node);
       }
+
     } else {
       for (const node of stack) {
         node.text += token;
@@ -85,19 +107,19 @@ if (!body || !$request.url.includes("/search")) {
     }
   }
 
-  // 选择最小的广告卡片节点，避免删除整个列表
+  // 优先选择完整广告卡片，而非内部小元素
   candidates.sort((a, b) =>
-    (a.end - a.start) - (b.end - b.start)
+    (b.end - b.start) - (a.end - a.start)
   );
 
   const removals = [];
 
   for (const node of candidates) {
-    if (
-      !removals.some(r =>
-        node.start >= r.start && node.end <= r.end
-      )
-    ) {
+    const overlaps = removals.some(r =>
+      node.start < r.end && node.end > r.start
+    );
+
+    if (!overlaps) {
       removals.push(node);
     }
   }
@@ -113,4 +135,4 @@ if (!body || !$request.url.includes("/search")) {
   }
 
   $done({ body: result });
-}
+})();
